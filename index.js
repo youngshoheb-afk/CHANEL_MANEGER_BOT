@@ -1,15 +1,4 @@
 const express = require("express");
-
-const app = express();
-const PORT = process.env.PORT || 3000;
-
-app.get("/", (req, res) => {
-  res.status(200).send("Bot server is alive.");
-});
-
-app.listen(PORT, "0.0.0.0", () => {
-  console.log(`HTTP server listening on port ${PORT}`);
-});
 const { Telegraf } = require("telegraf");
 
 // Replace this with your NEW revoked/regenerated Telegram bot token.
@@ -145,6 +134,25 @@ bot.on("chat_member", async (ctx) => {
       }
     }
   }
+});
+
+// Start Express HTTP server so Render Web Service detects an open port.
+const app = express();
+const PORT = process.env.PORT || 3000;
+
+app.get("/", (req, res) => {
+  res.status(200).send("Channel alert bot server is running.");
+});
+
+app.get("/health", (req, res) => {
+  res.status(200).json({
+    ok: true,
+    activeAdminChatsCount: activeAdminChats.size,
+  });
+});
+
+app.listen(PORT, "0.0.0.0", () => {
+  console.log(`HTTP server listening on port ${PORT}`);
 });
 
 bot.launch({ allowedUpdates: ["message", "chat_member"] }).then(() => {
