@@ -1,7 +1,7 @@
 const express = require("express");
 const { Telegraf } = require("telegraf");
 
-// Replace this with your NEW revoked/regenerated Telegram bot token.
+// Hardcoded Telegram bot token as requested (revoke via @BotFather if exposed).
 const BOT_TOKEN = "9256316585:AAGVOVdpInONaeH9uWL1Zp_6gEKTtiajPxM";
 
 // Verification code required after /admin_shoheb.
@@ -14,7 +14,7 @@ const activeAdminChats = new Set();
 const pendingVerificationChats = new Set();
 
 if (!BOT_TOKEN || BOT_TOKEN === "YOUR_NEW_BOT_TOKEN_HERE") {
-  console.error("Please put your new BOT_TOKEN in index.js before starting.");
+  console.error("Please put your BOT_TOKEN in index.js before starting.");
   process.exit(1);
 }
 
