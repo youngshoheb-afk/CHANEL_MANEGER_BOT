@@ -1,11 +1,16 @@
 {
   "name": "s-projects-channel-guard",
-  "version": "1.0.0",
+  "version": "1.1.0",
+  "description": "Telegram channel join/leave alert bot with /admin_shoheb verification and Express health server",
   "main": "index.js",
+  "engines": {
+    "node": ">=18.0.0"
+  },
   "scripts": {
     "start": "node index.js"
   },
   "dependencies": {
+    "express": "^4.21.2",
     "telegraf": "^4.16.3"
   }
 }
