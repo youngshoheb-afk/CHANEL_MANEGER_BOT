@@ -2,7 +2,7 @@ const express = require("express");
 const { Telegraf } = require("telegraf");
 
 // Hardcoded Telegram bot token as requested (revoke via @BotFather if exposed).
-const BOT_TOKEN = "9256316585:AAGVOVdpInONaeH9uWL1Zp_6gEKTtiajPxM";
+const BOT_TOKEN = "9256316585:AAH5cihgAa5gywqIJCHPteaeW2hZQU3bHKo";
 
 // Verification code required after /admin_shoheb.
 const ADMIN_VERIFICATION_CODE = "s-projects.site";
