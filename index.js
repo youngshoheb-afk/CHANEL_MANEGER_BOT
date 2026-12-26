@@ -13,7 +13,7 @@ const activeAdminChats = new Set();
 // Tracks chats waiting for the verification code after /admin_shoheb.
 const pendingVerificationChats = new Set();
 
-if (!BOT_TOKEN || BOT_TOKEN === "9256316585:AAGVOVdpInONaeH9uWL1Zp_6gEKTtiajPxM") {
+if (!BOT_TOKEN || BOT_TOKEN === "YOUR_NEW_BOT_TOKEN_HERE") {
   console.error("Please put your BOT_TOKEN in index.js before starting.");
   process.exit(1);
 }
