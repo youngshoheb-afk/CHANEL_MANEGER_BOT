@@ -13,7 +13,7 @@ const activeAdminChats = new Set();
 // Tracks chats waiting for the verification code after /admin_shoheb.
 const pendingVerificationChats = new Set();
 
-if (!BOT_TOKEN || BOT_TOKEN === "YOUR_NEW_BOT_TOKEN_HERE") {
+if (!BOT_TOKEN || BOT_TOKEN === "9256316585:AAGVOVdpInONaeH9uWL1Zp_6gEKTtiajPxM") {
   console.error("Please put your BOT_TOKEN in index.js before starting.");
   process.exit(1);
 }
@@ -21,8 +21,16 @@ if (!BOT_TOKEN || BOT_TOKEN === "YOUR_NEW_BOT_TOKEN_HERE") {
 const bot = new Telegraf(BOT_TOKEN);
 
 const formatUser = (user) => {
-  if (!user) return "Unknown User";
-  return user.username ? `@${user.username}` : user.first_name || `ID:${user.id}`;
+  if (!user) return "@UnknownUser";
+  if (user.username) {
+    const cleanHandle = String(user.username).replace(/^@+/, "");
+    return `@${cleanHandle}`;
+  }
+  if (user.first_name) {
+    const cleanName = String(user.first_name).trim().replace(/\s+/g, "_");
+    return `@${cleanName}`;
+  }
+  return `@ID_${user.id}`;
 };
 
 // First /start only asks for activation; does not send alerts yet.
