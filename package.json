@@ -1,7 +1,7 @@
 {
   "name": "s-projects-channel-guard",
-  "version": "1.2.0",
-  "description": "Telegram channel join/leave alert bot with /admin_shoheb verification, Express health server, and 12:00 AM IST PDF report card",
+  "version": "1.3.0",
+  "description": "Telegram channel join/leave alert bot with /admin_shoheb verification, Express health server, /live_report, and 12:00 AM IST RAM reset",
   "main": "index.js",
   "engines": {
     "node": ">=18.0.0"
