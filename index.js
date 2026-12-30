@@ -6,8 +6,8 @@ const { Telegraf, Input } = require("telegraf");
 // Replace with your revoked/regenerated token from @BotFather (do not reuse an exposed token).
 const BOT_TOKEN = "9256316585:AAFMp0bQPtcXNv2ef71jaeyhezkKYG6rgaM";
 
-// Verification code required after /admin_shoheb.
-const ADMIN_VERIFICATION_CODE = "s-projects.site";
+// Hardcoded sole admin username (no external admins can be added).
+const MAIN_ADMIN_USERNAME = "OFFICALSHOHEBMODS";
 
 const getIstDateKey = (date = new Date()) => {
   return new Intl.DateTimeFormat("en-CA", {
@@ -30,10 +30,11 @@ const createEmptyDayStats = (dateKey = getIstDateKey(), carryTotals = {}) => ({
 
 // RAM-only state so server storage does not accumulate multi-day history.
 const activeAdminChats = new Set();
-const pendingVerificationChats = new Set();
+let mainAdminChatId = null;
 let dayStats = createEmptyDayStats();
 let isPollingStarting = false;
 let botReady = false;
+let lastDmError = null;
 
 process.on("unhandledRejection", (reason) => {
   console.error("Unhandled Rejection:", reason);
@@ -42,6 +43,20 @@ process.on("unhandledRejection", (reason) => {
 process.on("uncaughtException", (err) => {
   console.error("Uncaught Exception:", err);
 });
+
+const isMainAdmin = (ctx) => {
+  const username = String(ctx.from?.username || "")
+    .replace(/^@+/, "")
+    .toLowerCase();
+  const target = MAIN_ADMIN_USERNAME.replace(/^@+/, "").toLowerCase();
+  if (!username || username !== target) {
+    return false;
+  }
+  if (mainAdminChatId !== null && ctx.chat?.id !== mainAdminChatId) {
+    return false;
+  }
+  return true;
+};
 
 const ensureTodayStats = () => {
   const todayKey = getIstDateKey();
@@ -87,6 +102,24 @@ const formatUser = (user) => {
     return `@${cleanName}`;
   }
   return `@ID_${user.id}`;
+};
+
+const notifyAdmins = async (botInstance, message) => {
+  const targets = Array.from(activeAdminChats);
+  if (targets.length === 0) {
+    console.warn("Main admin has not /started yet. DM skipped:", message);
+    return;
+  }
+
+  for (const adminChatId of targets) {
+    try {
+      await botInstance.telegram.sendMessage(adminChatId, message);
+      lastDmError = null;
+    } catch (err) {
+      lastDmError = `Chat ${adminChatId}: ${err.message}`;
+      console.error(`Failed to DM ${adminChatId}:`, err.message);
+    }
+  }
 };
 
 const buildPdfBuffer = (summary) => {
@@ -270,7 +303,10 @@ app.get("/health", (req, res) => {
   res.status(200).json({
     ok: true,
     botReady,
+    mainAdminUsername: `@${MAIN_ADMIN_USERNAME}`,
+    mainAdminChatId,
     activeAdminChatsCount: activeAdminChats.size,
+    lastDmError,
     dateKey: dayStats.dateKey,
     storageMode: "RAM_ONLY_RESET_AT_MIDNIGHT",
   });
@@ -287,61 +323,54 @@ bot.catch((err) => {
   console.error("Telegraf error:", err.message);
 });
 
+// /start checks hardcoded @OfficialShoaibMods automatically without any code prompt.
 bot.start(async (ctx) => {
   if (ctx.chat.type !== "private") return;
-  await ctx.reply(
-    "Alert bot is inactive for this chat. Send /admin_shoheb to start verification."
-  );
+
+  if (!isMainAdmin(ctx)) {
+    await ctx.reply("You are not admin, you are blocked");
+    return;
+  }
+
+  mainAdminChatId = ctx.chat.id;
+  activeAdminChats.clear();
+  activeAdminChats.add(ctx.chat.id);
+  await ctx.reply("Welcome Admin");
 });
 
+// External admin additions are disabled; only @OfficialShoaibMods is accepted.
 bot.command("admin_shoheb", async (ctx) => {
   if (ctx.chat.type !== "private") return;
 
-  const parts = ctx.message.text.trim().split(/\s+/);
-  const suppliedCode = parts[1] || "";
-
-  if (!suppliedCode) {
-    pendingVerificationChats.add(ctx.chat.id);
-    await ctx.reply("Please enter the verification code:");
+  if (!isMainAdmin(ctx)) {
+    await ctx.reply("You are not admin, you are blocked");
     return;
   }
 
-  if (suppliedCode === ADMIN_VERIFICATION_CODE) {
-    pendingVerificationChats.delete(ctx.chat.id);
-    activeAdminChats.add(ctx.chat.id);
-    await ctx.reply(
-      `Verified and activated for chat ID ${ctx.chat.id}. Use /live_report anytime or /sync_channel <chat_id>.`
-    );
-  } else {
-    pendingVerificationChats.add(ctx.chat.id);
-    await ctx.reply("Invalid verification code. Please enter the verification code:");
-  }
+  mainAdminChatId = ctx.chat.id;
+  activeAdminChats.clear();
+  activeAdminChats.add(ctx.chat.id);
+  await ctx.reply("Welcome Admin");
 });
 
-bot.on("text", async (ctx) => {
+bot.command("test_dm", async (ctx) => {
   if (ctx.chat.type !== "private") return;
-
-  const text = ctx.message.text.trim();
-  if (text.startsWith("/")) return;
-
-  if (!pendingVerificationChats.has(ctx.chat.id)) {
+  if (!isMainAdmin(ctx) || !activeAdminChats.has(ctx.chat.id)) {
+    await ctx.reply("You are not admin, you are blocked");
     return;
   }
-
-  if (text === ADMIN_VERIFICATION_CODE) {
-    pendingVerificationChats.delete(ctx.chat.id);
-    activeAdminChats.add(ctx.chat.id);
-    await ctx.reply(
-      `Verified and activated for chat ID ${ctx.chat.id}. I will now DM you on joins and leaves.`
-    );
-  } else {
-    await ctx.reply("Wrong verification code. Please enter the verification code again:");
-  }
+  await notifyAdmins(
+    bot,
+    `Test DM OK for @${MAIN_ADMIN_USERNAME} (Chat ID: ${ctx.chat.id})`
+  );
 });
 
-// On-demand report up to right now (e.g., 10:00 PM) without wiping RAM.
 bot.command("live_report", async (ctx) => {
-  if (ctx.chat.type !== "private" || !activeAdminChats.has(ctx.chat.id)) return;
+  if (ctx.chat.type !== "private") return;
+  if (!isMainAdmin(ctx) || !activeAdminChats.has(ctx.chat.id)) {
+    await ctx.reply("You are not admin, you are blocked");
+    return;
+  }
   const { textReport, pdfBuffer, dateKey } = await generateReport(
     bot,
     "LIVE REPORT (UP TO NOW)"
@@ -354,7 +383,11 @@ bot.command("live_report", async (ctx) => {
 });
 
 bot.command("sync_channel", async (ctx) => {
-  if (ctx.chat.type !== "private" || !activeAdminChats.has(ctx.chat.id)) return;
+  if (ctx.chat.type !== "private") return;
+  if (!isMainAdmin(ctx) || !activeAdminChats.has(ctx.chat.id)) {
+    await ctx.reply("You are not admin, you are blocked");
+    return;
+  }
 
   const parts = ctx.message.text.trim().split(/\s+/);
   const targetChatId = parts[1];
@@ -380,9 +413,23 @@ bot.command("sync_channel", async (ctx) => {
 
 bot.command("stop_alerts", async (ctx) => {
   if (ctx.chat.type !== "private") return;
+  if (!isMainAdmin(ctx)) {
+    await ctx.reply("You are not admin, you are blocked");
+    return;
+  }
   activeAdminChats.delete(ctx.chat.id);
-  pendingVerificationChats.delete(ctx.chat.id);
-  await ctx.reply("Alerts paused for this chat.");
+  await ctx.reply("Alerts paused for Admin.");
+});
+
+// Block non-admin private messages and silently ignore non-admin commands.
+bot.on("text", async (ctx) => {
+  if (ctx.chat.type !== "private") return;
+  const text = ctx.message.text.trim();
+  if (!isMainAdmin(ctx)) {
+    await ctx.reply("You are not admin, you are blocked");
+    return;
+  }
+  if (text.startsWith("/")) return;
 });
 
 bot.on("my_chat_member", async (ctx) => {
@@ -390,16 +437,10 @@ bot.on("my_chat_member", async (ctx) => {
   const status = ctx.update.my_chat_member.new_chat_member.status;
   const snap = await syncChannelSnapshot(bot, chat.id, chat.title || `Chat ${chat.id}`);
 
-  for (const adminChatId of activeAdminChats) {
-    try {
-      await bot.telegram.sendMessage(
-        adminChatId,
-        `Bot status in ${snap.title} (${snap.chatId}): ${status}. Current members: ${snap.totalCount}`
-      );
-    } catch (err) {
-      console.error(`Failed to notify ${adminChatId}:`, err.message);
-    }
-  }
+  await notifyAdmins(
+    bot,
+    `Bot status in ${snap.title} (${snap.chatId}): ${status}. Current members: ${snap.totalCount}`
+  );
 });
 
 bot.on("chat_member", async (ctx) => {
@@ -418,6 +459,10 @@ bot.on("chat_member", async (ctx) => {
   const wasIn = ["member", "administrator", "creator", "restricted"].includes(oldStatus);
   const isIn = ["member", "administrator", "creator", "restricted"].includes(newStatus);
 
+  console.log(
+    `chat_member in ${chatKey}: ${userLabel} | ${oldStatus} -> ${newStatus} | admins=${activeAdminChats.size}`
+  );
+
   const chatTitle = chat.title || `Chat ${chat.id}`;
 
   if (!wasIn && isIn) {
@@ -435,13 +480,7 @@ bot.on("chat_member", async (ctx) => {
       console.error("Failed to post welcome message:", err.message);
     }
 
-    for (const adminChatId of activeAdminChats) {
-      try {
-        await ctx.telegram.sendMessage(adminChatId, `Joined ${chatTitle}: ${userLabel}`);
-      } catch (err) {
-        console.error(`Failed to DM ${adminChatId}:`, err.message);
-      }
-    }
+    await notifyAdmins(bot, `Joined ${chatTitle}: ${userLabel}`);
   } else if (wasIn && !isIn) {
     dayStats.leftUsers.push(userLabel);
     dayStats.activeMembers = dayStats.activeMembers.filter((u) => u !== userLabel);
@@ -449,16 +488,7 @@ bot.on("chat_member", async (ctx) => {
       dayStats.lastKnownTotals[chatKey] = await ctx.telegram.getChatMembersCount(chat.id);
     } catch (_) {}
 
-    for (const adminChatId of activeAdminChats) {
-      try {
-        await ctx.telegram.sendMessage(
-          adminChatId,
-          `${userLabel} left the channel (${chatTitle})`
-        );
-      } catch (err) {
-        console.error(`Failed to DM ${adminChatId}:`, err.message);
-      }
-    }
+    await notifyAdmins(bot, `${userLabel} left the channel (${chatTitle})`);
   }
 });
 
