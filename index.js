@@ -3,7 +3,7 @@ const cron = require("node-cron");
 const PDFDocument = require("pdfkit");
 const { Telegraf, Input } = require("telegraf");
 
-// Hardcoded token from earlier conversation (revoke via @BotFather if needed).
+// Replace with your revoked/regenerated token from @BotFather (do not reuse an exposed token).
 const BOT_TOKEN = "9256316585:AAGVOVdpInONaeH9uWL1Zp_6gEKTtiajPxM";
 
 // Verification code required after /admin_shoheb.
@@ -284,7 +284,7 @@ app.listen(PORT, "0.0.0.0", () => {
 const bot = new Telegraf(BOT_TOKEN);
 
 bot.catch((err) => {
-  console.error("Telegraf error:", err);
+  console.error("Telegraf error:", err.message);
 });
 
 bot.start(async (ctx) => {
@@ -335,4 +335,169 @@ bot.on("text", async (ctx) => {
       `Verified and activated for chat ID ${ctx.chat.id}. I will now DM you on joins and leaves.`
     );
   } else {
-    
+    await ctx.reply("Wrong verification code. Please enter the verification code again:");
+  }
+});
+
+// On-demand report up to right now (e.g., 10:00 PM) without wiping RAM.
+bot.command("live_report", async (ctx) => {
+  if (ctx.chat.type !== "private" || !activeAdminChats.has(ctx.chat.id)) return;
+  const { textReport, pdfBuffer, dateKey } = await generateReport(
+    bot,
+    "LIVE REPORT (UP TO NOW)"
+  );
+  await ctx.reply(textReport);
+  await ctx.replyWithDocument(
+    Input.fromBuffer(pdfBuffer, `live-report-${dateKey}.pdf`),
+    { caption: `Live Report PDF (${dateKey})` }
+  );
+});
+
+bot.command("sync_channel", async (ctx) => {
+  if (ctx.chat.type !== "private" || !activeAdminChats.has(ctx.chat.id)) return;
+
+  const parts = ctx.message.text.trim().split(/\s+/);
+  const targetChatId = parts[1];
+
+  if (!targetChatId) {
+    const known = Object.entries(dayStats.chatTitles);
+    if (known.length === 0) {
+      await ctx.reply("No channel synced yet. Usage: /sync_channel -1001234567890");
+      return;
+    }
+    const results = [];
+    for (const [id, title] of known) {
+      const snap = await syncChannelSnapshot(bot, id, title);
+      results.push(`${snap.title} (${snap.chatId}): ${snap.totalCount} members`);
+    }
+    await ctx.reply(`Synced channels:\n${results.join("\n")}`);
+    return;
+  }
+
+  const snap = await syncChannelSnapshot(bot, targetChatId);
+  await ctx.reply(`Synced ${snap.title} (${snap.chatId}): ${snap.totalCount} members.`);
+});
+
+bot.command("stop_alerts", async (ctx) => {
+  if (ctx.chat.type !== "private") return;
+  activeAdminChats.delete(ctx.chat.id);
+  pendingVerificationChats.delete(ctx.chat.id);
+  await ctx.reply("Alerts paused for this chat.");
+});
+
+bot.on("my_chat_member", async (ctx) => {
+  const chat = ctx.update.my_chat_member.chat;
+  const status = ctx.update.my_chat_member.new_chat_member.status;
+  const snap = await syncChannelSnapshot(bot, chat.id, chat.title || `Chat ${chat.id}`);
+
+  for (const adminChatId of activeAdminChats) {
+    try {
+      await bot.telegram.sendMessage(
+        adminChatId,
+        `Bot status in ${snap.title} (${snap.chatId}): ${status}. Current members: ${snap.totalCount}`
+      );
+    } catch (err) {
+      console.error(`Failed to notify ${adminChatId}:`, err.message);
+    }
+  }
+});
+
+bot.on("chat_member", async (ctx) => {
+  ensureTodayStats();
+
+  const update = ctx.update.chat_member;
+  const chat = update.chat;
+  const chatKey = String(chat.id);
+  dayStats.chatTitles[chatKey] = chat.title || `Chat ${chat.id}`;
+
+  const oldStatus = update.old_chat_member.status;
+  const newStatus = update.new_chat_member.status;
+  const userObj = update.new_chat_member.user || update.old_chat_member.user;
+  const userLabel = formatUser(userObj);
+
+  const wasIn = ["member", "administrator", "creator", "restricted"].includes(oldStatus);
+  const isIn = ["member", "administrator", "creator", "restricted"].includes(newStatus);
+
+  const chatTitle = chat.title || `Chat ${chat.id}`;
+
+  if (!wasIn && isIn) {
+    dayStats.joinedUsers.push(userLabel);
+    if (!dayStats.activeMembers.includes(userLabel)) {
+      dayStats.activeMembers.push(userLabel);
+    }
+    try {
+      dayStats.lastKnownTotals[chatKey] = await ctx.telegram.getChatMembersCount(chat.id);
+    } catch (_) {}
+
+    try {
+      await ctx.telegram.sendMessage(chat.id, `Welcome new user ${userLabel}`);
+    } catch (err) {
+      console.error("Failed to post welcome message:", err.message);
+    }
+
+    for (const adminChatId of activeAdminChats) {
+      try {
+        await ctx.telegram.sendMessage(adminChatId, `Joined ${chatTitle}: ${userLabel}`);
+      } catch (err) {
+        console.error(`Failed to DM ${adminChatId}:`, err.message);
+      }
+    }
+  } else if (wasIn && !isIn) {
+    dayStats.leftUsers.push(userLabel);
+    dayStats.activeMembers = dayStats.activeMembers.filter((u) => u !== userLabel);
+    try {
+      dayStats.lastKnownTotals[chatKey] = await ctx.telegram.getChatMembersCount(chat.id);
+    } catch (_) {}
+
+    for (const adminChatId of activeAdminChats) {
+      try {
+        await ctx.telegram.sendMessage(
+          adminChatId,
+          `${userLabel} left the channel (${chatTitle})`
+        );
+      } catch (err) {
+        console.error(`Failed to DM ${adminChatId}:`, err.message);
+      }
+    }
+  }
+});
+
+// 3. Schedule final report + RAM wipe at 12:00 AM IST.
+cron.schedule(
+  "0 0 * * *",
+  async () => {
+    await sendMidnightReportAndClearRam(bot);
+  },
+  { timezone: "Asia/Kolkata" }
+);
+
+// 4. Clear any stale webhook and launch polling with retry.
+const startPollingWithRetry = async () => {
+  if (isPollingStarting) return;
+  isPollingStarting = true;
+
+  try {
+    await bot.telegram.deleteWebhook({ drop_pending_updates: false });
+    await bot.launch({
+      allowedUpdates: ["message", "chat_member", "my_chat_member"],
+      dropPendingUpdates: false,
+    });
+    botReady = true;
+    console.log("Channel alert bot polling is running.");
+  } catch (err) {
+    botReady = false;
+    console.error("Bot launch failed, retrying in 12s:", err.message);
+    setTimeout(() => {
+      isPollingStarting = false;
+      startPollingWithRetry();
+    }, 12000);
+    return;
+  }
+
+  isPollingStarting = false;
+};
+
+startPollingWithRetry();
+
+process.once("SIGINT", () => bot.stop("SIGINT"));
+process.once("SIGTERM", () => bot.stop("SIGTERM"));
