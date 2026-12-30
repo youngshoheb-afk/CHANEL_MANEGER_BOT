@@ -1,17 +1,13 @@
-const fs = require("fs");
-const path = require("path");
 const express = require("express");
 const cron = require("node-cron");
 const PDFDocument = require("pdfkit");
 const { Telegraf, Input } = require("telegraf");
 
-// Hardcoded Telegram bot token as requested (revoke via @BotFather if exposed).
+// Replace with your revoked/regenerated token from @BotFather (do not reuse an exposed token).
 const BOT_TOKEN = "9256316585:AAGVOVdpInONaeH9uWL1Zp_6gEKTtiajPxM";
 
 // Verification code required after /admin_shoheb.
 const ADMIN_VERIFICATION_CODE = "s-projects.site";
-
-const DATA_FILE = path.join(__dirname, "report-data.json");
 
 const getIstDateKey = (date = new Date()) => {
   return new Intl.DateTimeFormat("en-CA", {
@@ -22,81 +18,53 @@ const getIstDateKey = (date = new Date()) => {
   }).format(date);
 };
 
-const createEmptyDayStats = (dateKey = getIstDateKey()) => ({
+const createEmptyDayStats = (dateKey = getIstDateKey(), carryTotals = {}) => ({
   dateKey,
   joinedUsers: [],
   leftUsers: [],
   activeMembers: [],
   chatTitles: {},
-  lastKnownTotals: {},
+  lastKnownTotals: { ...carryTotals },
+  baselineTotals: { ...carryTotals },
 });
 
-const loadStore = () => {
-  const fallback = {
-    activeAdminChats: [],
-    pendingVerificationChats: [],
-    dayStats: createEmptyDayStats(),
-  };
-
-  try {
-    if (!fs.existsSync(DATA_FILE)) {
-      return fallback;
-    }
-    const raw = JSON.parse(fs.readFileSync(DATA_FILE, "utf8"));
-    const todayKey = getIstDateKey();
-    const dayStats =
-      raw.dayStats && raw.dayStats.dateKey === todayKey
-        ? {
-            ...createEmptyDayStats(todayKey),
-            ...raw.dayStats,
-          }
-        : createEmptyDayStats(todayKey);
-
-    return {
-      activeAdminChats: Array.isArray(raw.activeAdminChats) ? raw.activeAdminChats : [],
-      pendingVerificationChats: Array.isArray(raw.pendingVerificationChats)
-        ? raw.pendingVerificationChats
-        : [],
-      dayStats,
-    };
-  } catch (err) {
-    console.error("Failed to load report-data.json:", err.message);
-    return fallback;
-  }
-};
-
-const store = loadStore();
-const activeAdminChats = new Set(store.activeAdminChats);
-const pendingVerificationChats = new Set(store.pendingVerificationChats);
-let dayStats = store.dayStats;
-
-const saveStore = () => {
-  try {
-    const payload = {
-      activeAdminChats: Array.from(activeAdminChats),
-      pendingVerificationChats: Array.from(pendingVerificationChats),
-      dayStats,
-    };
-    fs.writeFileSync(DATA_FILE, JSON.stringify(payload, null, 2));
-  } catch (err) {
-    console.error("Failed to save report-data.json:", err.message);
-  }
-};
+// RAM-only state so server storage does not accumulate multi-day history.
+const activeAdminChats = new Set();
+const pendingVerificationChats = new Set();
+let dayStats = createEmptyDayStats();
 
 const ensureTodayStats = () => {
   const todayKey = getIstDateKey();
   if (dayStats.dateKey !== todayKey) {
-    dayStats = createEmptyDayStats(todayKey);
-    saveStore();
+    const carryTotals = { ...dayStats.lastKnownTotals };
+    dayStats = createEmptyDayStats(todayKey, carryTotals);
   }
 };
 
-if (!BOT_TOKEN || BOT_TOKEN === "YOUR_NEW_BOT_TOKEN_HERE") {
-  console.error("Please put your BOT_TOKEN in index.js before starting.");
-  process.exit(1);
-}
+const syncChannelSnapshot = async (bot, chatId, chatTitle = null) => {
+  ensureTodayStats();
+  const key = String(chatId);
+  if (chatTitle) {
+    dayStats.chatTitles[key] = chatTitle;
+  }
 
-const bot = new Telegraf(BOT_TOKEN);
+  let totalCount = Number(dayStats.lastKnownTotals[key] || 0);
+  try {
+    totalCount = await bot.telegram.getChatMembersCount(chatId);
+    dayStats.lastKnownTotals[key] = totalCount;
+    if (typeof dayStats.baselineTotals[key] !== "number") {
+      dayStats.baselineTotals[key] = totalCount;
+    }
+  } catch (err) {
+    console.error(`Failed to sync member count for ${key}:`, err.message);
+  }
+
+  return {
+    chatId: key,
+    title: dayStats.chatTitles[key] || `Chat ${key}`,
+    totalCount,
+  };
+};
 
 const formatUser = (user) => {
   if (!user) return "@UnknownUser";
@@ -120,20 +88,21 @@ const buildPdfBuffer = (summary) => {
     doc.on("end", () => resolve(Buffer.concat(chunks)));
     doc.on("error", reject);
 
-    doc.fontSize(20).text("S-PROJECTS Daily Channel Report Card", { align: "left" });
+    doc.fontSize(20).text("S-PROJECTS Channel Report Card", { align: "left" });
     doc.moveDown(0.3);
-    doc.fontSize(11).fillColor("#555555").text(`Date (IST): ${summary.dateKey}`);
+    doc.fontSize(11).fillColor("#555555").text(`Date (IST): ${summary.dateKey} | Mode: ${summary.mode}`);
     doc.moveDown(1);
 
     doc.fillColor("#111111").fontSize(13).text("Summary Metrics");
     doc.moveDown(0.4);
     doc.fontSize(11);
-    doc.text(`Total Members (Current/Tracked): ${summary.totalMembers}`);
-    doc.text(`Joined Today: ${summary.joinedCount}`);
-    doc.text(`Left Today: ${summary.leftCount}`);
+    doc.text(`Total Members (Current/Synced): ${summary.totalMembers}`);
+    doc.text(`Pre-existing / Baseline Estimate: ${summary.baselineEstimate}`);
+    doc.text(`Joined Today (Tracked): ${summary.joinedCount}`);
+    doc.text(`Left Today (Tracked): ${summary.leftCount}`);
     doc.text(`Net Change: ${summary.netChange >= 0 ? `+${summary.netChange}` : summary.netChange}`);
     doc.text(`Join Growth %: ${summary.joinPercent}%`);
-    doc.text(`Retention / Stayed %: ${summary.retentionPercent}%`);
+    doc.text(`Join vs Exit Ratio: ${summary.retentionPercent}%`);
 
     doc.moveDown(1);
     doc.fontSize(13).text(`Joined Users (${summary.joinedUsers.length})`);
@@ -152,21 +121,28 @@ const buildPdfBuffer = (summary) => {
       summary.stayedUsers.length ? summary.stayedUsers.join(", ") : "No tracked member list yet"
     );
 
+    doc.moveDown(0.8);
+    doc.fontSize(9).fillColor("#666666").text(
+      "Note: Telegram Bot API does not expose historical member lists prior to bot activation."
+    );
+
     doc.end();
   });
 };
 
-const generateDailySummary = async () => {
+const generateReport = async (bot, mode = "LIVE SNAPSHOT") => {
   ensureTodayStats();
 
   const chatIds = Array.from(
     new Set([
       ...Object.keys(dayStats.chatTitles),
       ...Object.keys(dayStats.lastKnownTotals),
+      ...Object.keys(dayStats.baselineTotals),
     ])
   );
 
   let apiTotal = 0;
+  let baselineTotal = 0;
   for (const chatId of chatIds) {
     try {
       const count = await bot.telegram.getChatMembersCount(chatId);
@@ -175,6 +151,7 @@ const generateDailySummary = async () => {
     } catch (_) {
       apiTotal += Number(dayStats.lastKnownTotals[chatId] || 0);
     }
+    baselineTotal += Number(dayStats.baselineTotals[chatId] || 0);
   }
 
   const joinedCount = dayStats.joinedUsers.length;
@@ -186,16 +163,19 @@ const generateDailySummary = async () => {
   const stayedUsers = Array.from(activeSet).filter((u) => !leftSet.has(u));
 
   const totalMembers = apiTotal > 0 ? apiTotal : Math.max(activeSet.size, stayedUsers.length);
+  const baselineEstimate = Math.max(totalMembers - joinedCount + leftCount, baselineTotal, 0);
   const baseForPercent = Math.max(totalMembers, 1);
   const joinPercent = ((joinedCount / baseForPercent) * 100).toFixed(1);
   const retentionPercent =
     joinedCount + leftCount > 0
-      ? (((joinedCount / (joinedCount + leftCount)) * 100)).toFixed(1)
+      ? ((joinedCount / (joinedCount + leftCount)) * 100).toFixed(1)
       : "100.0";
 
   const summary = {
+    mode,
     dateKey: dayStats.dateKey,
     totalMembers,
+    baselineEstimate,
     joinedCount,
     leftCount,
     netChange,
@@ -207,10 +187,11 @@ const generateDailySummary = async () => {
   };
 
   const textReport = [
-    `Daily Report Card (${summary.dateKey} IST)`,
+    `${mode} (${summary.dateKey} IST)`,
     `Total Members: ${summary.totalMembers}`,
-    `Joined Today: ${summary.joinedCount} (${summary.joinPercent}%)`,
-    `Left Today: ${summary.leftCount}`,
+    `Pre-existing / Baseline: ${summary.baselineEstimate}`,
+    `Joined Today (Tracked): ${summary.joinedCount} (${summary.joinPercent}%)`,
+    `Left Today (Tracked): ${summary.leftCount}`,
     `Net Change: ${summary.netChange >= 0 ? `+${summary.netChange}` : summary.netChange}`,
     `Join vs Exit Ratio: ${summary.retentionPercent}%`,
     `Joined: ${summary.joinedUsers.length ? summary.joinedUsers.join(", ") : "None"}`,
@@ -222,10 +203,14 @@ const generateDailySummary = async () => {
   return { textReport, pdfBuffer, dateKey: summary.dateKey };
 };
 
-const sendMidnightReport = async () => {
-  if (activeAdminChats.size === 0) return;
+const sendMidnightReportAndClearRam = async (bot) => {
+  if (activeAdminChats.size === 0) {
+    const carryTotals = { ...dayStats.lastKnownTotals };
+    dayStats = createEmptyDayStats(getIstDateKey(), carryTotals);
+    return;
+  }
 
-  const { textReport, pdfBuffer, dateKey } = await generateDailySummary();
+  const { textReport, pdfBuffer, dateKey } = await generateReport(bot, "FINAL 12:00 AM REPORT");
 
   for (const adminChatId of activeAdminChats) {
     try {
@@ -233,18 +218,46 @@ const sendMidnightReport = async () => {
       await bot.telegram.sendDocument(
         adminChatId,
         Input.fromBuffer(pdfBuffer, `report-card-${dateKey}.pdf`),
-        { caption: `Report Card PDF (${dateKey})` }
+        { caption: `Final Report Card PDF (${dateKey})` }
       );
     } catch (err) {
-      console.error(`Failed to send daily report to ${adminChatId}:`, err.message);
+      console.error(`Failed to send midnight report to ${adminChatId}:`, err.message);
     }
   }
 
-  dayStats = createEmptyDayStats(getIstDateKey());
-  saveStore();
+  // Clear today's RAM counters after sending the 12:00 AM report.
+  const carryTotals = { ...dayStats.lastKnownTotals };
+  dayStats = createEmptyDayStats(getIstDateKey(), carryTotals);
 };
 
-// First /start only asks for activation; does not send alerts yet.
+// 1. Start Express HTTP server first so Render always detects an open port.
+const app = express();
+const PORT = process.env.PORT || 3000;
+
+app.get("/", (req, res) => {
+  res.status(200).send("Channel alert bot server is running.");
+});
+
+app.get("/health", (req, res) => {
+  res.status(200).json({
+    ok: true,
+    activeAdminChatsCount: activeAdminChats.size,
+    dateKey: dayStats.dateKey,
+    storageMode: "RAM_ONLY_RESET_AT_MIDNIGHT",
+  });
+});
+
+app.listen(PORT, "0.0.0.0", () => {
+  console.log(`HTTP server listening on port ${PORT}`);
+});
+
+// 2. Initialize Telegram bot.
+const bot = new Telegraf(BOT_TOKEN);
+
+bot.catch((err) => {
+  console.error("Telegraf error:", err.message);
+});
+
 bot.start(async (ctx) => {
   if (ctx.chat.type !== "private") return;
   await ctx.reply(
@@ -252,7 +265,6 @@ bot.start(async (ctx) => {
   );
 });
 
-// Starts verification or verifies inline code for /admin_shoheb.
 bot.command("admin_shoheb", async (ctx) => {
   if (ctx.chat.type !== "private") return;
 
@@ -261,7 +273,6 @@ bot.command("admin_shoheb", async (ctx) => {
 
   if (!suppliedCode) {
     pendingVerificationChats.add(ctx.chat.id);
-    saveStore();
     await ctx.reply("Please enter the verification code:");
     return;
   }
@@ -269,18 +280,15 @@ bot.command("admin_shoheb", async (ctx) => {
   if (suppliedCode === ADMIN_VERIFICATION_CODE) {
     pendingVerificationChats.delete(ctx.chat.id);
     activeAdminChats.add(ctx.chat.id);
-    saveStore();
     await ctx.reply(
-      `Verified and activated for chat ID ${ctx.chat.id}. I will now DM you on joins and leaves.`
+      `Verified and activated for chat ID ${ctx.chat.id}. Use /live_report anytime or /sync_channel <chat_id>.`
     );
   } else {
     pendingVerificationChats.add(ctx.chat.id);
-    saveStore();
     await ctx.reply("Invalid verification code. Please enter the verification code:");
   }
 });
 
-// Handles the verification code when sent as the next message.
 bot.on("text", async (ctx) => {
   if (ctx.chat.type !== "private") return;
 
@@ -294,7 +302,6 @@ bot.on("text", async (ctx) => {
   if (text === ADMIN_VERIFICATION_CODE) {
     pendingVerificationChats.delete(ctx.chat.id);
     activeAdminChats.add(ctx.chat.id);
-    saveStore();
     await ctx.reply(
       `Verified and activated for chat ID ${ctx.chat.id}. I will now DM you on joins and leaves.`
     );
@@ -303,24 +310,64 @@ bot.on("text", async (ctx) => {
   }
 });
 
-// Optional command to test today's written + PDF report on demand.
-bot.command("report_now", async (ctx) => {
+// On-demand report up to right now (e.g., 10:00 PM) without wiping RAM.
+bot.command("live_report", async (ctx) => {
   if (ctx.chat.type !== "private" || !activeAdminChats.has(ctx.chat.id)) return;
-  const { textReport, pdfBuffer, dateKey } = await generateDailySummary();
+  const { textReport, pdfBuffer, dateKey } = await generateReport(bot, "LIVE REPORT (UP TO NOW)");
   await ctx.reply(textReport);
   await ctx.replyWithDocument(
-    Input.fromBuffer(pdfBuffer, `report-card-${dateKey}.pdf`),
-    { caption: `Report Card PDF (${dateKey})` }
+    Input.fromBuffer(pdfBuffer, `live-report-${dateKey}.pdf`),
+    { caption: `Live Report PDF (${dateKey})` }
   );
 });
 
-// Optional command to stop alerts for current chat.
+bot.command("sync_channel", async (ctx) => {
+  if (ctx.chat.type !== "private" || !activeAdminChats.has(ctx.chat.id)) return;
+
+  const parts = ctx.message.text.trim().split(/\s+/);
+  const targetChatId = parts[1];
+
+  if (!targetChatId) {
+    const known = Object.entries(dayStats.chatTitles);
+    if (known.length === 0) {
+      await ctx.reply("No channel synced yet. Usage: /sync_channel -1001234567890");
+      return;
+    }
+    const results = [];
+    for (const [id, title] of known) {
+      const snap = await syncChannelSnapshot(bot, id, title);
+      results.push(`${snap.title} (${snap.chatId}): ${snap.totalCount} members`);
+    }
+    await ctx.reply(`Synced channels:\n${results.join("\n")}`);
+    return;
+  }
+
+  const snap = await syncChannelSnapshot(bot, targetChatId);
+  await ctx.reply(`Synced ${snap.title} (${snap.chatId}): ${snap.totalCount} members.`);
+});
+
 bot.command("stop_alerts", async (ctx) => {
   if (ctx.chat.type !== "private") return;
   activeAdminChats.delete(ctx.chat.id);
   pendingVerificationChats.delete(ctx.chat.id);
-  saveStore();
   await ctx.reply("Alerts paused for this chat.");
+});
+
+bot.on("my_chat_member", async (ctx) => {
+  const chat = ctx.update.my_chat_member.chat;
+  const status = ctx.update.my_chat_member.new_chat_member.status;
+  const snap = await syncChannelSnapshot(bot, chat.id, chat.title || `Chat ${chat.id}`);
+
+  for (const adminChatId of activeAdminChats) {
+    try {
+      await bot.telegram.sendMessage(
+        adminChatId,
+        `Bot status in ${snap.title} (${snap.chatId}): ${status}. Current members: ${snap.totalCount}`
+      );
+    } catch (err) {
+      console.error(`Failed to notify ${adminChatId}:`, err.message);
+    }
+  }
 });
 
 bot.on("chat_member", async (ctx) => {
@@ -328,7 +375,8 @@ bot.on("chat_member", async (ctx) => {
 
   const update = ctx.update.chat_member;
   const chat = update.chat;
-  dayStats.chatTitles[chat.id] = chat.title || `Chat ${chat.id}`;
+  const chatKey = String(chat.id);
+  dayStats.chatTitles[chatKey] = chat.title || `Chat ${chat.id}`;
 
   const oldStatus = update.old_chat_member.status;
   const newStatus = update.new_chat_member.status;
@@ -345,22 +393,19 @@ bot.on("chat_member", async (ctx) => {
     if (!dayStats.activeMembers.includes(userLabel)) {
       dayStats.activeMembers.push(userLabel);
     }
-    saveStore();
+    try {
+      dayStats.lastKnownTotals[chatKey] = await ctx.telegram.getChatMembersCount(chat.id);
+    } catch (_) {}
 
-    // Post welcome message directly inside the channel/group.
     try {
       await ctx.telegram.sendMessage(chat.id, `Welcome new user ${userLabel}`);
     } catch (err) {
       console.error("Failed to post welcome message:", err.message);
     }
 
-    // DM only chats that verified via /admin_shoheb.
     for (const adminChatId of activeAdminChats) {
       try {
-        await ctx.telegram.sendMessage(
-          adminChatId,
-          `Joined ${chatTitle}: ${userLabel}`
-        );
+        await ctx.telegram.sendMessage(adminChatId, `Joined ${chatTitle}: ${userLabel}`);
       } catch (err) {
         console.error(`Failed to DM ${adminChatId}:`, err.message);
       }
@@ -368,9 +413,10 @@ bot.on("chat_member", async (ctx) => {
   } else if (wasIn && !isIn) {
     dayStats.leftUsers.push(userLabel);
     dayStats.activeMembers = dayStats.activeMembers.filter((u) => u !== userLabel);
-    saveStore();
+    try {
+      dayStats.lastKnownTotals[chatKey] = await ctx.telegram.getChatMembersCount(chat.id);
+    } catch (_) {}
 
-    // DM only chats that verified via /admin_shoheb.
     for (const adminChatId of activeAdminChats) {
       try {
         await ctx.telegram.sendMessage(
@@ -384,38 +430,30 @@ bot.on("chat_member", async (ctx) => {
   }
 });
 
-// Schedule 12:00 AM IST daily written + PDF report card.
+// 3. Schedule final report + RAM wipe at 12:00 AM IST.
 cron.schedule(
   "0 0 * * *",
   async () => {
-    await sendMidnightReport();
+    await sendMidnightReportAndClearRam(bot);
   },
   { timezone: "Asia/Kolkata" }
 );
 
-// Start Express HTTP server so Render Web Service detects an open port.
-const app = express();
-const PORT = process.env.PORT || 3000;
+// 4. Launch polling with retry instead of killing the HTTP server on transient/409 errors.
+const startPollingWithRetry = async () => {
+  try {
+    await bot.launch({
+      allowedUpdates: ["message", "chat_member", "my_chat_member"],
+      dropPendingUpdates: false,
+    });
+    console.log("Channel alert bot polling is running.");
+  } catch (err) {
+    console.error("Bot launch failed, retrying in 10s:", err.message);
+    setTimeout(startPollingWithRetry, 10000);
+  }
+};
 
-app.get("/", (req, res) => {
-  res.status(200).send("Channel alert bot server is running.");
-});
-
-app.get("/health", (req, res) => {
-  res.status(200).json({
-    ok: true,
-    activeAdminChatsCount: activeAdminChats.size,
-    dateKey: dayStats.dateKey,
-  });
-});
-
-app.listen(PORT, "0.0.0.0", () => {
-  console.log(`HTTP server listening on port ${PORT}`);
-});
-
-bot.launch({ allowedUpdates: ["message", "chat_member"] }).then(() => {
-  console.log("Channel alert bot is running.");
-});
+startPollingWithRetry();
 
 process.once("SIGINT", () => bot.stop("SIGINT"));
 process.once("SIGTERM", () => bot.stop("SIGTERM"));
