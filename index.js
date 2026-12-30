@@ -4,7 +4,7 @@ const PDFDocument = require("pdfkit");
 const { Telegraf, Input } = require("telegraf");
 
 // Replace with your revoked/regenerated token from @BotFather (do not reuse an exposed token).
-const BOT_TOKEN = "9256316585:AAGVOVdpInONaeH9uWL1Zp_6gEKTtiajPxM";
+const BOT_TOKEN = "9256316585:AAFMp0bQPtcXNv2ef71jaeyhezkKYG6rgaM";
 
 // Verification code required after /admin_shoheb.
 const ADMIN_VERIFICATION_CODE = "s-projects.site";
